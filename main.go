@@ -24,12 +24,20 @@ func main() {
 	fmt.Printf("github-projects %s, commit %s, built at %s by %s\n\n", version, commit, date, builtBy)
 
 	var opts struct {
-		GithubUser  string `short:"u" long:"user" default:"attachmentgenie" required:"true" name:"github user"`
+		GithubUser  string `short:"u" long:"user" description:"GitHub user (default: attachmentgenie)"`
+		GithubOrg   string `short:"o" long:"org" description:"GitHub organization"`
 		GithubToken string `short:"t" long:"token" env:"GITHUB_TOKEN" required:"true" name:"github auth token"`
 	}
 	_, err := flags.Parse(&opts)
 	if err != nil {
 		os.Exit(2)
+	}
+
+	if opts.GithubUser != "" && opts.GithubOrg != "" {
+		log.Fatal("choose either --user or --org")
+	}
+	if opts.GithubUser == "" && opts.GithubOrg == "" {
+		opts.GithubUser = "attachmentgenie"
 	}
 
 	ctx := context.Background()
@@ -39,24 +47,39 @@ func main() {
 	tc := oauth2.NewClient(ctx, ts)
 	client := github.NewClient(tc)
 
-	opt := &github.RepositoryListByUserOptions{
-		Type: "owner",
+	if err := report(ctx, client, opts.GithubUser, opts.GithubOrg); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func report(ctx context.Context, client *github.Client, user, org string) error {
+	owner := user
+	if org != "" {
+		owner = org
 	}
 	var allRepos []*github.Repository
+	var page github.ListOptions
 	for {
-		repos, resp, err := client.Repositories.ListByUser(ctx, opts.GithubUser, opt)
+		var repos []*github.Repository
+		var resp *github.Response
+		var err error
+		if org != "" {
+			repos, resp, err = client.Repositories.ListByOrg(ctx, org, &github.RepositoryListByOrgOptions{
+				Type: "all", ListOptions: page,
+			})
+		} else {
+			repos, resp, err = client.Repositories.ListByUser(ctx, user, &github.RepositoryListByUserOptions{
+				Type: "owner", ListOptions: page,
+			})
+		}
 		if err != nil {
-			if _, ok := err.(*github.RateLimitError); ok {
-				log.Println("hit rate limit")
-			} else {
-				fmt.Println("error : ", err)
-			}
+			return fmt.Errorf("list repositories for %s: %w", owner, err)
 		}
 		allRepos = append(allRepos, repos...)
 		if resp.NextPage == 0 {
 			break
 		}
-		opt.Page = resp.NextPage
+		page.Page = resp.NextPage
 	}
 
 	headerFmt := color.New(color.FgGreen, color.Underline).SprintfFunc()
@@ -84,7 +107,7 @@ func main() {
 				template_repos++
 			}
 
-			issues, _, _ := client.Issues.ListByRepo(ctx, opts.GithubUser, *repository.Name, nil)
+			issues, _, _ := client.Issues.ListByRepo(ctx, owner, *repository.Name, nil)
 
 			if len(issues) > 0 {
 				for _, issue := range issues {
@@ -109,4 +132,5 @@ func main() {
 	fmt.Println("Private repos:", private)
 	fmt.Println("Templates:", template_repos)
 	fmt.Println("Open Issues:", openIssues)
+	return nil
 }
